@@ -1,0 +1,69 @@
+name: Inspect Lawnchair Source
+
+on:
+  workflow_dispatch:
+
+jobs:
+  inspect:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Inspect Lawnchair branches, build config & crashes
+        run: |
+          {
+            echo "===== 1. REMOTE BRANCHES (13/14/15) ====="
+            git ls-remote --heads https://github.com/LawnchairLauncher/lawnchair.git | grep -E "13-|14-|15-" || true
+
+            echo "===== 2. RECENT TAGS (14/15) ====="
+            git ls-remote --tags https://github.com/LawnchairLauncher/lawnchair.git | grep -E "14\.|15\." | tail -n 20 || true
+
+            echo "===== 3. CLONE 13-dev, 14-dev & 15-dev (shallow) ====="
+            git clone --depth=1 --branch 13-dev https://github.com/LawnchairLauncher/lawnchair.git lc13 || true
+            git clone --depth=1 --branch 14-dev https://github.com/LawnchairLauncher/lawnchair.git lc14 || true
+            git clone --depth=1 --branch 15-dev https://github.com/LawnchairLauncher/lawnchair.git lc15 || true
+
+            for d in lc13 lc14 lc15; do
+              if [ -d "$d" ]; then
+                echo "----- $d LAST COMMIT -----"
+                git -C "$d" log -1 --format="%h %ci %s"
+                echo "----- $d gradle-wrapper.properties -----"
+                cat "$d/gradle/wrapper/gradle-wrapper.properties" 2>/dev/null || true
+                echo "----- $d workflow build snippet -----"
+                grep -rn -E "java-version|setup-java|compileSdk|build-tools|lawnWithQuickstep|assemble" "$d/.github/" 2>/dev/null | head -n 40 || true
+              fi
+            done
+
+            echo "===== 4. BUILD CONFIG (lc14 & lc15) ====="
+            for d in lc14 lc15; do
+              if [ -d "$d" ]; then
+                echo "----- $d build.gradle -----"
+                grep -n -E "compileSdk|targetSdk|minSdk|buildToolsVersion|smartspacer|lawnfeed|blur|quickstep|minifyEnabled|shrinkResources" "$d/build.gradle" "$d/lawnchair/build.gradle" "$d/build.gradle.kts" "$d/lawnchair/build.gradle.kts" 2>/dev/null | head -n 80 || true
+              fi
+            done
+
+            echo "===== 5. TouchInteractionService onCreate (Direct Boot crash) ====="
+            for d in lc14 lc15; do
+              if [ -d "$d" ]; then
+                TIS=$(find "$d" -name "TouchInteractionService.java" -o -name "TouchInteractionService.kt" 2>/dev/null | head -n 1)
+                if [ -n "$TIS" ]; then
+                  echo "----- $TIS -----"
+                  grep -n -C 18 "public void onCreate\|override fun onCreate" "$TIS" | head -n 45 || true
+                  echo "----- SharedPreferences / isUserUnlocked in $d -----"
+                  grep -rn -C 4 "resetHomeBounceSeenOnQuickstepEnabledFirstTime\|getSharedPreferences\|isUserUnlocked" "$TIS" | head -n 40 || true
+                fi
+              fi
+            done
+
+            echo "===== 6. HEAVY FEATURES / DEFAULTS (lc15) ====="
+            if [ -d lc15 ]; then
+              grep -rn -E "enableDrawer|blur|Blur|smartspacer|webSearch|autoKeyboard|showKeyboard|lawnfeed|enableRecents" lc15/lawnchair/src/app/lawnchair/preferences* 2>/dev/null | head -n 60 || true
+              find lc15 -maxdepth 2 -name ".gitmodules" -exec cat {} \; 2>/dev/null || true
+            fi
+          } > lawnchair-inspect.txt 2>&1
+          wc -l lawnchair-inspect.txt
+          cat lawnchair-inspect.txt | tail -n 120
+
+      - name: Upload lawnchair-inspect.txt
+        uses: actions/upload-artifact@v4
+        with:
+          name: lawnchair-inspect
+          path: lawnchair-inspect.txt
