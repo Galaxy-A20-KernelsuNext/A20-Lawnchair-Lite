@@ -1,0 +1,149 @@
+name: Build A20 Lawnchair 15 Lite
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Lawnchair 15-dev (with submodules)
+        uses: actions/checkout@v4
+        with:
+          repository: LawnchairLauncher/lawnchair
+          ref: 15-dev
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Check checked-out commit
+        run: git log -1 --oneline
+
+      - name: Patch Lawnchair for Galaxy A20 (Lite, No Heavy Defaults)
+        run: |
+          python3 - <<'EOF'
+          import os, re, sys
+
+          def replace_once_or_warn(path, pattern, repl, label):
+              if not os.path.exists(path):
+                  print(f"MISSING: {path}")
+                  return
+              s = open(path, encoding='utf-8').read()
+              s2, n = re.subn(pattern, repl, s, count=1)
+              if n:
+                  open(path, 'w', encoding='utf-8').write(s2)
+                  print(f"PATCHED ({label}): {path}")
+              else:
+                  print(f"UNCHANGED ({label}): {path}")
+
+          # 1. Disable pseudoLocales in build.gradle (smaller release APK)
+          replace_once_or_warn(
+              'build.gradle',
+              r'pseudoLocalesEnabled\s+true',
+              'pseudoLocalesEnabled false',
+              'pseudoLocalesEnabled=false'
+          )
+
+          # 2. PreferenceManager.kt — light defaults for Exynos 7884B / 3GB RAM
+          pm1 = 'lawnchair/src/app/lawnchair/preferences/PreferenceManager.kt'
+          for pat, repl, label in [
+              (r'(val\s+shadowBGIcons\s*=\s*BoolPref\("pref_shadowBGIcons",\s*)true', r'\1false', 'shadowBGIcons=false'),
+              (r'(val\s+wallpaperScrolling\s*=\s*BoolPref\("pref_wallpaperScrolling",\s*)true', r'\1false', 'wallpaperScrolling=false'),
+              (r'(val\s+searchResultStartPageSuggestion\s*=\s*BoolPref\("pref_searchResultStartPageSuggestion",\s*)true', r'\1false', 'searchResultStartPageSuggestion=false'),
+              (r'(val\s+recentsActionLens\s*=\s*BoolPref\("pref_recentsActionLens",\s*)true', r'\1false', 'recentsActionLens=false'),
+              (r'(val\s+enableWallpaperBlur\s*=\s*BoolPref\("pref_enableWallpaperBlur",\s*)true', r'\1false', 'enableWallpaperBlur=false'),
+              (r'(val\s+recentsTranslucentBackground\s*=\s*BoolPref\("pref_recentsTranslucentBackground",\s*)true', r'\1false', 'recentsTranslucentBackground=false'),
+              (r'(val\s+drawerOpacity\s*=\s*FloatPref\("pref_drawerOpacity",\s*)[0-9.]+[fF]?', r'\g<1>1F', 'drawerOpacity=1F'),
+          ]:
+              replace_once_or_warn(pm1, pat, repl, label)
+
+          # 3. PreferenceManager2.kt — turn off heavy Smartspace defaults
+          pm2 = 'lawnchair/src/app/lawnchair/preferences2/PreferenceManager2.kt'
+          for key in ('smartspaceAagWidget', 'smartspaceBatteryStatus', 'smartspaceNowPlaying'):
+              replace_once_or_warn(
+                  pm2,
+                  rf'(val\s+{key}\s*=\s*preference\([^)]*?defaultValue\s*=\s*)true',
+                  r'\1false',
+                  f'{key}=false'
+              )
+
+          # 4. XML bool defaults — disable feed, auto-keyboard in drawer, top shadow, rounded widgets
+          targets = (
+              'config_default_enable_feed',
+              'config_default_auto_show_keyboard_in_drawer',
+              'config_default_show_top_shadow',
+              'config_default_rounded_widgets',
+          )
+          xml_hits = 0
+          for root, _, files in os.walk('lawnchair/res'):
+              for fn in files:
+                  if not fn.endswith('.xml'):
+                      continue
+                  p = os.path.join(root, fn)
+                  try:
+                      s = open(p, encoding='utf-8').read()
+                  except Exception:
+                      continue
+                  orig = s
+                  for t in targets:
+                      s, n = re.subn(
+                          rf'(<bool\s+name="{t}"\s*>)true(</bool>)',
+                          r'\1false\2',
+                          s
+                      )
+                      if n:
+                          print(f"PATCHED XML ({t}=false): {p}")
+                          xml_hits += n
+                  if s != orig:
+                      open(p, 'w', encoding='utf-8').write(s)
+          print(f"Total XML defaults patched: {xml_hits}")
+
+          # 5. Disable buildConfig/analytics extras isn't needed — verify minSdk/maxSdk
+          bg = open('build.gradle', encoding='utf-8').read()
+          for line in bg.splitlines():
+              if any(k in line for k in ('quickstepMinSdk', 'quickstepMaxSdk', 'minifyEnabled', 'shrinkResources', 'pseudoLocalesEnabled')):
+                  print("BUILD.GRADLE:", line.strip())
+          EOF
+
+      - name: Setup Java 21 (Zulu)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'zulu'
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare Android SDK Licenses
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      - name: Build Lawnchair 15 Lite (Quickstep Release)
+        run: |
+          set -o pipefail
+          chmod +x gradlew
+          ./gradlew assembleLawnWithQuickstepGithubRelease --no-daemon --stacktrace 2>&1 | tee lc-build.log
+
+      - name: Collect Release APK
+        run: |
+          mkdir -p out_apk
+          APK=$(find build/outputs/apk -type f -name "*.apk" | head -n 1)
+          echo "FOUND APK: $APK"
+          test -n "$APK" -a -f "$APK"
+          cp -f "$APK" out_apk/Lawnchair-15-A20-Lite.apk
+          ls -lh out_apk/Lawnchair-15-A20-Lite.apk
+
+      - name: Upload Lawnchair 15 A20 Lite APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Lawnchair-15-A20-Lite
+          path: out_apk/Lawnchair-15-A20-Lite.apk
+          if-no-files-found: error
+
+      - name: Upload Build Log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lc-build-log
+          path: lc-build.log
+          if-no-files-found: ignore
