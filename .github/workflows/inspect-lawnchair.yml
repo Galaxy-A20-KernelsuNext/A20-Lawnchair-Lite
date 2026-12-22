@@ -7,63 +7,56 @@ jobs:
   inspect:
     runs-on: ubuntu-22.04
     steps:
-      - name: Inspect Lawnchair branches, build config & crashes
+      - name: Inspect exact build steps, Direct Boot & heavy defaults
         run: |
           {
-            echo "===== 1. REMOTE BRANCHES (13/14/15) ====="
-            git ls-remote --heads https://github.com/LawnchairLauncher/lawnchair.git | grep -E "13-|14-|15-" || true
+            git clone --depth=1 --branch 14-dev https://github.com/LawnchairLauncher/lawnchair.git lc14
+            git clone --depth=1 --branch 15-dev https://github.com/LawnchairLauncher/lawnchair.git lc15
 
-            echo "===== 2. RECENT TAGS (14/15) ====="
-            git ls-remote --tags https://github.com/LawnchairLauncher/lawnchair.git | grep -E "14\.|15\." | tail -n 20 || true
+            echo "===== 1. LC14 OFFICIAL BUILD WORKFLOW ====="
+            cat lc14/.github/workflows/build_release_apk.yml 2>/dev/null || true
+            echo "===== 2. LC15 OFFICIAL BUILD WORKFLOW ====="
+            cat lc15/.github/workflows/build_release_apk.yml 2>/dev/null || true
 
-            echo "===== 3. CLONE 13-dev, 14-dev & 15-dev (shallow) ====="
-            git clone --depth=1 --branch 13-dev https://github.com/LawnchairLauncher/lawnchair.git lc13 || true
-            git clone --depth=1 --branch 14-dev https://github.com/LawnchairLauncher/lawnchair.git lc14 || true
-            git clone --depth=1 --branch 15-dev https://github.com/LawnchairLauncher/lawnchair.git lc15 || true
+            echo "===== 3. LC14 SIGNING CONFIG ====="
+            grep -n -C 15 "signingConfigs" lc14/build.gradle || true
+            echo "===== 4. LC15 SIGNING CONFIG ====="
+            grep -n -C 15 "signingConfigs" lc15/build.gradle || true
 
-            for d in lc13 lc14 lc15; do
-              if [ -d "$d" ]; then
-                echo "----- $d LAST COMMIT -----"
-                git -C "$d" log -1 --format="%h %ci %s"
-                echo "----- $d gradle-wrapper.properties -----"
-                cat "$d/gradle/wrapper/gradle-wrapper.properties" 2>/dev/null || true
-                echo "----- $d workflow build snippet -----"
-                grep -rn -E "java-version|setup-java|compileSdk|build-tools|lawnWithQuickstep|assemble" "$d/.github/" 2>/dev/null | head -n 40 || true
-              fi
-            done
+            echo "===== 5. LC14 LawnchairApp.isRecentsEnabled & BootAwarePreloader ====="
+            grep -rn -C 12 "fun isRecentsEnabled\|isRecentsEnabled(" lc14/lawnchair/src/ lc15/lawnchair/src/ 2>/dev/null | head -n 50 || true
 
-            echo "===== 4. BUILD CONFIG (lc14 & lc15) ====="
+            echo "===== 6. LC14 & LC15 TouchInteractionService lines around onCreate ====="
+            echo "--- LC14 488-535 ---"
+            sed -n '488,535p' lc14/quickstep/src/com/android/quickstep/TouchInteractionService.java
+            echo "--- LC15 574-625 ---"
+            sed -n '574,625p' lc15/quickstep/src/com/android/quickstep/TouchInteractionService.java
+
+            echo "===== 7. LC14 & LC15 RecentsAnimationDeviceState constructor ====="
+            grep -rn -C 15 "public RecentsAnimationDeviceState(" lc14/quickstep/ lc15/quickstep/ 2>/dev/null | head -n 60 || true
+
+            echo "===== 8. LC14 & LC15 PreferenceManager defaults (blur, drawer, search, taskbar, anim, shadow) ====="
             for d in lc14 lc15; do
-              if [ -d "$d" ]; then
-                echo "----- $d build.gradle -----"
-                grep -n -E "compileSdk|targetSdk|minSdk|buildToolsVersion|smartspacer|lawnfeed|blur|quickstep|minifyEnabled|shrinkResources" "$d/build.gradle" "$d/lawnchair/build.gradle" "$d/build.gradle.kts" "$d/lawnchair/build.gradle.kts" 2>/dev/null | head -n 80 || true
-              fi
+              echo "--- $d PreferenceManager.kt ---"
+              grep -nE "BoolPref|IntPref|FloatPref|StringPref" "$d/lawnchair/src/app/lawnchair/preferences/PreferenceManager.kt" 2>/dev/null | grep -iE "blur|shadow|taskbar|recents|drawer|keyboard|search|suggest|smartspace|feed|anim|dot|badge|wallpaper|parallax|zoom|scale|opacity|alpha|transluc|theme|icon" | head -n 55 || true
+              echo "--- $d PreferenceManager2.kt (heavy defaults) ---"
+              grep -n -A 3 -E "val (enableBlur|blur|showSearch|autoShowKeyboard|enableTaskbar|smartspace|enableFeed|enableRecents|webSuggestion|showSuggestions|showPredicted|drawerOpacity|recentsOpacity|showStatusBar|enableWallpaper|wallpaperZoom|showShadow|roundedWidgets|hiddenApps|showTopShadow|deckLayout)" "$d/lawnchair/src/app/lawnchair/preferences2/PreferenceManager2.kt" 2>/dev/null | head -n 80 || true
             done
 
-            echo "===== 5. TouchInteractionService onCreate (Direct Boot crash) ====="
-            for d in lc14 lc15; do
-              if [ -d "$d" ]; then
-                TIS=$(find "$d" -name "TouchInteractionService.java" -o -name "TouchInteractionService.kt" 2>/dev/null | head -n 1)
-                if [ -n "$TIS" ]; then
-                  echo "----- $TIS -----"
-                  grep -n -C 18 "public void onCreate\|override fun onCreate" "$TIS" | head -n 45 || true
-                  echo "----- SharedPreferences / isUserUnlocked in $d -----"
-                  grep -rn -C 4 "resetHomeBounceSeenOnQuickstepEnabledFirstTime\|getSharedPreferences\|isUserUnlocked" "$TIS" | head -n 40 || true
-                fi
-              fi
-            done
+            echo "===== 9. LC15 build.gradle hoko.blur & smartspacer ====="
+            grep -n -C 5 -E "hoko|smartspacer|lawnfeed|google-services" lc15/build.gradle lc14/build.gradle 2>/dev/null || true
 
-            echo "===== 6. HEAVY FEATURES / DEFAULTS (lc15) ====="
-            if [ -d lc15 ]; then
-              grep -rn -E "enableDrawer|blur|Blur|smartspacer|webSearch|autoKeyboard|showKeyboard|lawnfeed|enableRecents" lc15/lawnchair/src/app/lawnchair/preferences* 2>/dev/null | head -n 60 || true
-              find lc15 -maxdepth 2 -name ".gitmodules" -exec cat {} \; 2>/dev/null || true
-            fi
-          } > lawnchair-inspect.txt 2>&1
-          wc -l lawnchair-inspect.txt
-          cat lawnchair-inspect.txt | tail -n 120
+            echo "===== 10. LC14 & LC15 gradle.properties ====="
+            echo "--- LC14 ---"
+            cat lc14/gradle.properties 2>/dev/null || true
+            echo "--- LC15 ---"
+            cat lc15/gradle.properties 2>/dev/null || true
+          } > lawnchair-inspect2.txt 2>&1
+          wc -l lawnchair-inspect2.txt
+          cat lawnchair-inspect2.txt | head -n 100
 
-      - name: Upload lawnchair-inspect.txt
+      - name: Upload lawnchair-inspect2.txt
         uses: actions/upload-artifact@v4
         with:
-          name: lawnchair-inspect
-          path: lawnchair-inspect.txt
+          name: lawnchair-inspect2
+          path: lawnchair-inspect2.txt
